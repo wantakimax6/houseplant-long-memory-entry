@@ -25,7 +25,9 @@
 # The program validates the line against the bounty's published gate
 # (UTF-8 text, 1 to 200 characters, not only white space, a single line)
 # and then writes it, exactly as-is, to
-# $MAKEFUN_OUTPUT_DIR/entry.txt (default /output/entry.txt).
+# $MAKEFUN_OUTPUT_DIR/entry.txt (default /output/entry.txt). After
+# writing it re-reads the file as bytes and checks it matches the
+# validated message exactly, with no trailing newline added.
 
 import os
 import sys
@@ -60,6 +62,10 @@ def validate(message: str) -> None:
     # text, or a stray control code would survive into the judged output.
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in message):
         raise ValueError("Message must not contain control characters or tabs.")
+    # The line is plain ASCII: a non-ASCII character would change the
+    # exact 80-byte size the tests pin down, so refuse it outright.
+    if not message.isascii():
+        raise ValueError("Message must be ASCII only.")
     # The line must read as words, not punctuation alone.
     if not any(c.isalpha() for c in message):
         raise ValueError("Message must contain letters.")
@@ -76,19 +82,31 @@ def validate(message: str) -> None:
         raise ValueError("Message must keep its polite opening.")
 
 
-def main() -> int:
-    validate(MESSAGE)
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+def write_entry(message: str, out_dir: str) -> str:
+    """Write the validated message to entry.txt inside out_dir.
+
+    Returns the path written. Verifies the file on disk byte-for-byte
+    afterwards: it must be exactly the UTF-8 encoding of the message,
+    with no trailing newline added by the writer, so a write failure
+    can never pass silently into a judged run.
+    """
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "entry.txt")
     with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(MESSAGE)
-    # Read it back and re-check, so a write failure can never pass
-    # silently into a judged run.
-    with open(out_path, encoding="utf-8") as fh:
-        written = fh.read()
-    if written != MESSAGE:
+        fh.write(message)
+    with open(out_path, "rb") as fh:
+        raw = fh.read()
+    if raw != message.encode("utf-8"):
         raise ValueError("Written output differs from the validated message.")
+    if raw.endswith(b"\n"):
+        raise ValueError("Written output must not end with a newline.")
+    return out_path
+
+
+def main() -> int:
+    validate(MESSAGE)
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    out_path = write_entry(MESSAGE, out_dir)
     print(f"Wrote {len(MESSAGE)} characters to {out_path}")
     return 0
 
